@@ -1,0 +1,4 @@
+<resources>
+    <style name="Theme.KraichgauTV" parent="android:Theme.DeviceDefault.NoActionBar">
+    </style>
+</resources>
