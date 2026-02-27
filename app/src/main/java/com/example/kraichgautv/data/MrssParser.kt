@@ -3,116 +3,93 @@ package com.example.kraichgautv.data
 import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
 import java.io.InputStream
-import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
 
-suspend fun parse(inputStream: InputStream): List<Video> {
-    return suspendCoroutine { continuation ->
-        try {
-            val parser = Xml.newPullParser()
-            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-            parser.setInput(inputStream, null)
-            parser.nextTag()
-            continuation.resume(readFeed(parser))
-        } catch (e: Exception) {
-            continuation.resumeWith(Result.failure(e))
-        }
+/**
+ * Parses MRSS (Media RSS) feed from Vimeo showcase.
+ *
+ * Structure:
+ * - rss > channel > item
+ * - Each item contains: title, description, media:content
+ * - media:content has url attribute and nested media:thumbnail
+ */
+suspend fun parse(inputStream: InputStream): List<Video> =
+    inputStream.use { stream ->
+        val parser =
+            Xml.newPullParser().apply {
+                setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+                setInput(stream, null)
+                nextTag()
+            }
+        parseFeed(parser)
     }
-}
 
-private fun readFeed(parser: XmlPullParser): List<Video> {
+private fun parseFeed(parser: XmlPullParser): List<Video> {
     val videos = mutableListOf<Video>()
 
     parser.require(XmlPullParser.START_TAG, null, "rss")
-    while (parser.next() != XmlPullParser.END_TAG) {
-        if (parser.eventType != XmlPullParser.START_TAG) {
-            continue
-        }
+
+    // Navigate to channel
+    while (parser.next() != XmlPullParser.END_DOCUMENT) {
+        if (parser.eventType != XmlPullParser.START_TAG) continue
+
         if (parser.name == "channel") {
-            while (parser.next() != XmlPullParser.END_TAG) {
-                if (parser.eventType != XmlPullParser.START_TAG) {
-                    continue
-                }
+            // Process all items in channel
+            while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                if (parser.eventType != XmlPullParser.START_TAG) continue
+
                 if (parser.name == "item") {
-                    videos.add(readItem(parser))
-                } else {
-                    skip(parser)
+                    parseItem(parser)?.let { videos.add(it) }
                 }
             }
-        } else {
-            skip(parser)
+            break
         }
     }
+
     return videos
 }
 
-private fun readItem(parser: XmlPullParser): Video {
-    parser.require(XmlPullParser.START_TAG, null, "item")
+private fun parseItem(parser: XmlPullParser): Video? {
     var title = ""
     var description = ""
     var thumbnailUrl = ""
     var videoUrl = ""
 
-    while (parser.next() != XmlPullParser.END_TAG) {
-        if (parser.eventType != XmlPullParser.START_TAG) {
-            continue
+    val depth = parser.depth
+
+    // Read all tags within this item
+    while (parser.next() != XmlPullParser.END_DOCUMENT) {
+        // Exit when we've closed the item tag
+        if (parser.eventType == XmlPullParser.END_TAG && parser.depth == depth) {
+            break
         }
+
+        if (parser.eventType != XmlPullParser.START_TAG) continue
+
         when (parser.name) {
-            "title" -> title = readText(parser, "title")
-            "description" -> description = readText(parser, "description")
-            "media:group" -> {
-                while (parser.next() != XmlPullParser.END_TAG) {
-                    if (parser.eventType != XmlPullParser.START_TAG) {
-                        continue
+            "title" -> title = parser.nextText()
+            "description" -> description = parser.nextText()
+            "media:content" -> {
+                // Get video URL from attribute
+                videoUrl = parser.getAttributeValue(null, "url") ?: ""
+
+                // Parse nested elements inside media:content
+                val contentDepth = parser.depth
+                while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                    if (parser.eventType == XmlPullParser.END_TAG && parser.depth == contentDepth) {
+                        break
                     }
-                    when (parser.name) {
-                        "media:thumbnail" -> {
-                            thumbnailUrl = parser.getAttributeValue(null, "url")
-                            skip(parser)
-                        }
-                        "media:content" -> {
-                            videoUrl = parser.getAttributeValue(null, "url")
-                            skip(parser)
-                        }
-                        else -> skip(parser)
+
+                    if (parser.eventType == XmlPullParser.START_TAG && parser.name == "media:thumbnail") {
+                        thumbnailUrl = parser.getAttributeValue(null, "url") ?: ""
                     }
                 }
             }
-            "media:thumbnail" -> {
-                thumbnailUrl = parser.getAttributeValue(null, "url")
-                skip(parser)
-            }
-            "media:content" -> {
-                videoUrl = parser.getAttributeValue(null, "url")
-                skip(parser)
-            }
-            else -> skip(parser)
         }
     }
-    return Video(title, description, thumbnailUrl, videoUrl)
-}
 
-private fun readText(parser: XmlPullParser, tagName: String): String {
-    parser.require(XmlPullParser.START_TAG, null, tagName)
-    val result = if (parser.next() == XmlPullParser.TEXT) {
-        parser.text
+    return if (videoUrl.isNotEmpty()) {
+        Video(title, description, thumbnailUrl, videoUrl)
     } else {
-        ""
-    }
-    parser.nextTag()
-    parser.require(XmlPullParser.END_TAG, null, tagName)
-    return result
-}
-
-private fun skip(parser: XmlPullParser) {
-    if (parser.eventType != XmlPullParser.START_TAG) {
-        throw IllegalStateException()
-    }
-    var depth = 1
-    while (depth != 0) {
-        when (parser.next()) {
-            XmlPullParser.END_TAG -> depth--
-            XmlPullParser.START_TAG -> depth++
-        }
+        null
     }
 }
